@@ -94,6 +94,7 @@ select{color-scheme:light dark}
 .bar u{position:absolute;top:0;bottom:0;width:2px;background:var(--ink);opacity:.55}
 .pills{display:flex;flex-wrap:wrap;gap:5px;margin:0 0 5px}
 .pill{display:inline-flex;align-items:center;font-size:.74rem;border:1px solid var(--line);border-radius:999px;padding:2px 9px;font-variant-numeric:tabular-nums}
+.ph{font-size:.9rem;margin:12px 0 4px}
 .dch{display:flex;flex-wrap:wrap;gap:4px}
 .dc{font-size:.74rem;border-left:4px solid var(--cc);background:var(--we);border-radius:6px;padding:2px 8px;font-variant-numeric:tabular-nums}
 .pp.cur .dc{background:var(--card)}
@@ -138,15 +139,15 @@ select{color-scheme:light dark}
 
   <div class="col">
   <div class="card">
-    <h2>Sueldo estimado del mes</h2>
+    <h2>Sueldo estimado</h2>
     <div class="grid">
       <label class="f">€/hora no festiva (L–S)<input id="pl" type="number" readonly tabindex="-1" inputmode="decimal" min="0" step="any"></label>
       <label class="f">€/hora festiva (domingo y festivos)<input id="pf" type="number" readonly tabindex="-1" inputmode="decimal" min="0" step="any"></label>
-      <label class="f">Sueldo base mensual (€, opcional)<input id="pb" type="number" readonly tabindex="-1" inputmode="decimal" min="0" step="any"></label>
+      <label class="f">Sueldo base (30 días, €)<input id="pb" type="number" readonly tabindex="-1" inputmode="decimal" min="0" step="any"></label>
       <label class="f">Retención de IRPF (%)<input id="pi" type="number" inputmode="decimal" min="0" max="60" step="any"></label>
     </div>
     <div id="pay" style="margin-top:8px"></div>
-    <p class="sub" style="margin:6px 0 0;padding:0">Estimación bruta con las guardias elegidas. Las horas salen solas de las guardias que has elegido. Importes brutos fijos. Solo puedes cambiar el porcentaje de IRPF, que se guarda solo en este navegador.</p>
+    <p class="sub" style="margin:6px 0 0;padding:0">Las horas salen solas de las guardias elegidas: las del mes anterior van en la nómina; las del mes que eliges se cobran el mes siguiente. Importes brutos fijos. Solo puedes cambiar el porcentaje de IRPF, que se guarda solo en este navegador.</p>
   </div>
 
   <div class="card">
@@ -191,12 +192,16 @@ select{color-scheme:light dark}
   function showLock(t){$("lock").style.display="flex";lockMsg(t);try{$("lk").value="";$("lk").focus()}catch(e){}}
   function malClave(){CK="";try{localStorage.removeItem("gk")}catch(e){}}
   $("lf").onsubmit=function(ev){ev.preventDefault();var k=$("lk").value.trim();if(!k)return;CK=k;lockMsg("Comprobando…");refresh()};
+  function prevM(m){var y=+m.slice(0,4),n=+m.slice(5)-1;if(n<1){n=12;y--}return y+"-"+String(n).padStart(2,"0")}
+  function nextM(m){var y=+m.slice(0,4),n=+m.slice(5)+1;if(n>12){n=1;y++}return y+"-"+String(n).padStart(2,"0")}
+  function mesNom(m){return mn[+m.slice(5)-1]+" "+m.slice(0,4)}
   function refresh(){var m=$("mes").value;if(!m)return Promise.resolve();
     if(!CK){showLock();return Promise.resolve()}
     return fetch(API+"?mes="+m+"&clave="+encodeURIComponent(CK)).then(function(r){return r.json()}).then(function(j){
       if(j.error==="clave"){malClave();ONLINE=false;showLock("Clave incorrecta.");return}
       if(!j.ok)throw 0;try{localStorage.setItem("gk",CK)}catch(e){}
       $("lock").style.display="none";REMOTE[m]={cal:j.calendario,el:j.elecciones};ONLINE=true;rebuild();
+      var pm=prevM(m);fetch(API+"?mes="+pm+"&clave="+encodeURIComponent(CK)).then(function(r){return r.json()}).then(function(k){if(k&&k.ok){REMOTE[pm]={cal:k.calendario,el:k.elecciones};rebuild();render()}}).catch(function(){});
       net("Conectado con el Drive de prueba · "+new Date().toLocaleTimeString("es-ES",{hour:"2-digit",minute:"2-digit"}),"ok");render()
     }).catch(function(){ONLINE=false;if($("lock").style.display!=="none")lockMsg("No se pudo conectar. Inténtalo de nuevo.");else net("Sin conexión con el Drive: modo local (lo que elijas no se comparte).","wr")})}
   function send(o){o.clave=CK;return fetch(API,{method:"POST",headers:{"Content-Type":"text/plain;charset=utf-8"},body:JSON.stringify(o)}).then(function(r){return r.json()}).then(function(j){if(j&&j.error==="clave"){malClave();showLock("Clave incorrecta.")}return j})}
@@ -297,22 +302,27 @@ select{color-scheme:light dark}
 
   var eur=new Intl.NumberFormat("es-ES",{style:"currency",currency:"EUR"});
   function pay(m){
-    var P={base:1199.52,nf:16.84,fe:18.03,irpf:S.pay.irpf||0},f={pb:"base",pl:"nf",pf:"fe",pi:"irpf"};
+    // Sueldo base: importe de 30 días, prorrateado por los días del mes. Desde enero de 2027, +18 %.
+    var B30=(m>="2027-01"?1415.43:1199.52),dias=new Date(+m.slice(0,4),+m.slice(5),0).getDate();
+    var P={base:B30,nf:16.84,fe:18.03,irpf:S.pay.irpf||0},f={pb:"base",pl:"nf",pf:"fe",pi:"irpf"};
     Object.keys(f).forEach(function(i){if(document.activeElement!==$(i))$(i).value=P[f[i]]||""});
-    var H={nf:0,fe:0};
-    IT().forEach(function(x){if(x.p===S.me&&x.c==="R1"&&x.d.slice(0,7)===m)H[isFE(x.d)?"fe":"nf"]+=x.h});
+    function horas(mm){var H={nf:0,fe:0};IT().forEach(function(x){if(x.p===S.me&&x.c==="R1"&&x.d.slice(0,7)===mm)H[isFE(x.d)?"fe":"nf"]+=x.h});H.eur=H.nf*P.nf+H.fe*P.fe;return H}
     function r(a,b){return'<div class="row"><span>'+a+'</span><span>'+b+'</span></div>'}
-    var sin=!P.nf&&!P.fe,br=P.base+H.nf*P.nf+H.fe*P.fe;
-    $("pay").innerHTML=r("Horas no festivas (L–S)",H.nf+" h"+(sin?"":" · "+eur.format(H.nf*P.nf)))+
-      r("Horas festivas (domingos y festivos)",H.fe+" h"+(sin?"":" · "+eur.format(H.fe*P.fe)))+
-      r("Horas totales",(H.nf+H.fe)+" h")+
-      (sin?'<p class="wr">Escribe los €/hora para ver el importe.</p>':
-        r("Guardias del mes",eur.format(H.nf*P.nf+H.fe*P.fe))+(P.base?r("Sueldo base",eur.format(P.base)):"")+
-        r("<b>Total bruto estimado</b>","<b>"+eur.format(br)+"</b>")+
-        r("Cont. comunes (4,70 %)","− "+eur.format(br*0.047))+r("Desempleo + F. Prof. (1,70 %)","− "+eur.format(br*0.017))+
-        (P.irpf?r("IRPF ("+P.irpf.toLocaleString("es-ES")+" %)","− "+eur.format(br*P.irpf/100)):"")+
-        r("<b>Neto estimado</b>","<b>"+eur.format(br*(1-(4.7+1.7+P.irpf)/100))+"</b>")+
-        '<p class="sub" style="margin:6px 0 0;padding:0">Cotizaciones aproximadas sobre el bruto del mes; en la nómina la base incluye la parte proporcional de las pagas extra, así que puede variar algo.</p>');
+    var pm=prevM(m),HP=horas(pm),HA=horas(m),cargado=!ONLINE||!!REMOTE[pm];
+    var baseMes=B30*dias/30,br=baseMes+HP.eur,ded=(4.7+1.7+P.irpf)/100;
+    $("pay").innerHTML=
+      '<h3 class="ph">Nómina de '+mesNom(m)+'</h3>'+
+      r("Sueldo base ("+dias+" días)",eur.format(baseMes))+
+      r("Guardias de "+mesNom(pm)+" ("+HP.nf+" h + "+HP.fe+" h fest.)",cargado?eur.format(HP.eur):"cargando…")+
+      r("<b>Total bruto estimado</b>","<b>"+eur.format(br)+"</b>")+
+      r("Cont. comunes (4,70 %)","− "+eur.format(br*0.047))+r("Desempleo + F. Prof. (1,70 %)","− "+eur.format(br*0.017))+
+      (P.irpf?r("IRPF ("+P.irpf.toLocaleString("es-ES")+" %)","− "+eur.format(br*P.irpf/100)):"")+
+      r("<b>Neto estimado</b>","<b>"+eur.format(br*(1-ded))+"</b>")+
+      '<h3 class="ph">Guardias de '+mesNom(m)+' <span class="sub" style="padding:0">(se cobran en la nómina de '+mesNom(nextM(m))+')</span></h3>'+
+      r("Horas no festivas (L–S)",HA.nf+" h · "+eur.format(HA.nf*P.nf))+
+      r("Horas festivas (domingos y festivos)",HA.fe+" h · "+eur.format(HA.fe*P.fe))+
+      r("<b>Total guardias del mes</b>","<b>"+(HA.nf+HA.fe)+" h · "+eur.format(HA.eur)+"</b>")+
+      '<p class="sub" style="margin:6px 0 0;padding:0">Las guardias se cobran a mes vencido. Cotizaciones aproximadas sobre el bruto; en la nómina la base incluye la parte proporcional de las pagas extra, así que puede variar algo.</p>';
   }
   [["pi","irpf"]].forEach(function(a){
     $(a[0]).oninput=function(){S.pay[a[1]]=Math.min(60,Math.max(0,+$(a[0]).value||0));save();pay(mo())}});
